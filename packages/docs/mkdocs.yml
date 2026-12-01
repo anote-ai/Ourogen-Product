@@ -1,5 +1,9 @@
 site_name: Ourogen Docs
-site_url: https://docs.ourogen.ai
+# Served from the marketing site's domain at ourogen.ai/docs/ (one origin is
+# better for SEO than a docs.* subdomain). DOCS_SITE_URL lets the deploy build a
+# copy for the legacy docs.ourogen.ai host while it is being retired; see
+# README.md and .github/workflows/deploy-docs.yml.
+site_url: !ENV [DOCS_SITE_URL, "https://ourogen.ai/docs/"]
 site_description: Unified AI coding assistant and chatbot platform
 site_author: Ourogen
 

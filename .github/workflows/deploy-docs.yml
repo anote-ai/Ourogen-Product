@@ -1,10 +1,18 @@
 name: Deploy Docs
 
-# Builds the MkDocs site (packages/docs) and publishes it to docs.ourogen.ai
-# (S3 bucket ourogen-docs behind CloudFront EK3EHTUQSOFMW, set up by hand in
-# the AWS console — see packages/docs/README.md). Kept separate from
-# deploy.yml so docs-only changes don't rebuild the backend, and backend
-# changes don't redeploy the docs.
+# Builds the MkDocs site (packages/docs) and publishes it to
+# https://ourogen.ai/docs/ — the docs/ prefix of the marketing site's bucket,
+# served by the ourogen.ai CloudFront distribution. The marketing site's own
+# deploy (anote-ai/Ourogen-Landing-Page) leaves that prefix alone.
+#
+# The legacy host docs.ourogen.ai (bucket ourogen-docs, CloudFront
+# EK3EHTUQSOFMW) is then pointed at the new location:
+#   * once ourogen.ai/docs/ serves nested pages directly, it gets a
+#     redirect-only copy (scripts/redirect_stubs.py) with canonical tags;
+#   * until then, it keeps serving the full docs exactly as before, so no link
+#     ever breaks mid-migration.
+# See packages/docs/README.md. Kept separate from deploy.yml so docs-only
+# changes don't rebuild the backend, and backend changes don't redeploy docs.
 
 on:
   push:
@@ -24,31 +32,41 @@ concurrency:
 
 jobs:
   deploy-docs:
-    name: Deploy Docs to S3/CloudFront
+    name: Deploy Docs to ourogen.ai/docs
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     environment: production
     env:
       AWS_REGION: ${{ vars.AWS_REGION }}
       AWS_ROLE_ARN: ${{ secrets.AWS_ROLE_ARN }}
-      S3_BUCKET: ${{ vars.S3_BUCKET_DOCS }}
-      CLOUDFRONT_DISTRIBUTION_ID: ${{ vars.CLOUDFRONT_DISTRIBUTION_ID_DOCS }}
+      # The marketing site (same values as in Ourogen-Landing-Page's settings).
+      SITE_BUCKET: ${{ vars.S3_BUCKET_SITE }}
+      SITE_DISTRIBUTION_ID: ${{ vars.CLOUDFRONT_DISTRIBUTION_ID_SITE }}
+      # Legacy docs.ourogen.ai host.
+      LEGACY_BUCKET: ${{ vars.S3_BUCKET_DOCS }}
+      LEGACY_DISTRIBUTION_ID: ${{ vars.CLOUDFRONT_DISTRIBUTION_ID_DOCS }}
+      NEW_DOCS_URL: https://ourogen.ai/docs/
+      LEGACY_DOCS_URL: https://docs.ourogen.ai/
+      NO_MKDOCS_2_WARNING: "1"
     steps:
       - name: Check docs deployment configuration
         id: config
         run: |
-          missing=()
-          for name in AWS_REGION AWS_ROLE_ARN S3_BUCKET CLOUDFRONT_DISTRIBUTION_ID; do
-            [[ -n "${!name}" ]] || missing+=("$name")
-          done
-          if (( ${#missing[@]} )); then
-            # Skip (don't fail) until the repo variables S3_BUCKET_DOCS and
-            # CLOUDFRONT_DISTRIBUTION_ID_DOCS are set.
-            echo "::warning::Docs deploy skipped — missing configuration: ${missing[*]}"
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "ready=true" >> "$GITHUB_OUTPUT"
+          has() { [[ -n "${!1}" ]]; }
+          if ! has AWS_REGION || ! has AWS_ROLE_ARN; then
+            echo "::warning::Docs deploy skipped — AWS_REGION or AWS_ROLE_ARN is not set."
+            echo "ready=false" >> "$GITHUB_OUTPUT"; exit 0
           fi
+          site=false; legacy=false
+          has SITE_BUCKET && has SITE_DISTRIBUTION_ID && site=true
+          has LEGACY_BUCKET && has LEGACY_DISTRIBUTION_ID && legacy=true
+          if [[ $site == false ]]; then
+            echo "::warning::Not publishing to ourogen.ai/docs/ — set the repository variables S3_BUCKET_SITE and CLOUDFRONT_DISTRIBUTION_ID_SITE (same values as in Ourogen-Landing-Page). docs.ourogen.ai keeps serving the full docs meanwhile."
+          fi
+          if [[ $site == false && $legacy == false ]]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          { echo "ready=true"; echo "site=$site"; echo "legacy=$legacy"; } >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@v4
         if: steps.config.outputs.ready == 'true'
@@ -65,7 +83,7 @@ jobs:
         working-directory: packages/docs
         run: |
           pip install -r requirements.txt
-          mkdocs build --strict
+          DOCS_SITE_URL="$NEW_DOCS_URL" mkdocs build --strict --site-dir site
 
       - name: Configure AWS credentials via OIDC
         if: steps.config.outputs.ready == 'true'
@@ -74,36 +92,89 @@ jobs:
           role-to-assume: ${{ env.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
-      - name: Deploy to S3
-        if: steps.config.outputs.ready == 'true'
+      - name: Publish to ourogen.ai/docs/
+        if: steps.config.outputs.site == 'true'
         working-directory: packages/docs
         run: |
-          # Static assets: cache for a day at the edge/browser.
-          aws s3 sync site/ "s3://$S3_BUCKET" --delete \
+          # --delete only ever touches the docs/ prefix; the marketing site's
+          # files at the bucket root are untouched.
+          aws s3 sync site/ "s3://$SITE_BUCKET/docs/" --delete \
             --cache-control "public, max-age=86400" \
             --exclude "*.html" --exclude "sitemap.xml*" --exclude "search/*"
-          # HTML, sitemap, and search index: always revalidate so edits show up immediately.
-          aws s3 sync site/ "s3://$S3_BUCKET" --delete \
+          aws s3 sync site/ "s3://$SITE_BUCKET/docs/" --delete \
             --exclude "*" --include "*.html" --include "sitemap.xml*" --include "search/*" \
             --cache-control "no-cache"
-
-      - name: Invalidate CloudFront
-        if: steps.config.outputs.ready == 'true'
-        run: |
           aws cloudfront create-invalidation \
-            --distribution-id "$CLOUDFRONT_DISTRIBUTION_ID" --paths "/*"
+            --distribution-id "$SITE_DISTRIBUTION_ID" --paths "/docs" "/docs/*"
 
-      - name: Verify docs.ourogen.ai
-        if: steps.config.outputs.ready == 'true'
+      - name: Verify ourogen.ai/docs/
+        id: verify_site
+        if: steps.config.outputs.site == 'true'
         run: |
-          # The home page and a nested page (exercises the index.html rewrite
-          # CloudFront Function) must both return 200.
-          for attempt in 1 2 3 4 5 6; do
-            home=$(curl -s -o /dev/null -w '%{http_code}' https://docs.ourogen.ai/)
-            nested=$(curl -s -o /dev/null -w '%{http_code}' https://docs.ourogen.ai/getting-started/installation/)
-            echo "home=$home nested=$nested"
-            [[ "$home" == 200 && "$nested" == 200 ]] && exit 0
+          # The landing SPA answers every missing path with 200, so check the
+          # body is the MkDocs page, not just the status code.
+          is_docs() { local body; body=$(curl -fsS "$1" 2>/dev/null) && grep -qF 'name="generator" content="mkdocs' <<<"$body"; }
+          for attempt in 1 2 3 4 5 6 7 8 9; do
+            if is_docs "${NEW_DOCS_URL}getting-started/installation/index.html"; then
+              if is_docs "${NEW_DOCS_URL}getting-started/installation/"; then
+                echo "ourogen.ai/docs/ serves nested pages directly."
+                echo "native=true" >> "$GITHUB_OUTPUT"; exit 0
+              fi
+              # Files are live but pretty URLs fall back to the SPA's
+              # client-side redirect: the CloudFront Function is missing.
+              native_missing=1
+            fi
             sleep 10
           done
-          echo "::error::docs.ourogen.ai is not serving the site (home=$home, nested=$nested)"
+          if [[ -n "${native_missing:-}" ]]; then
+            echo "::warning::ourogen.ai/docs/ works only through the landing page's JavaScript fallback. Attach the ourogen-site-router CloudFront Function to the ourogen.ai distribution (see packages/docs/README.md). docs.ourogen.ai keeps serving the full docs until then."
+            echo "native=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          echo "::error::ourogen.ai/docs/ is not serving the docs."
+          exit 1
+
+      - name: Point docs.ourogen.ai at ourogen.ai/docs/
+        if: steps.config.outputs.legacy == 'true' && steps.verify_site.outputs.native == 'true'
+        working-directory: packages/docs
+        run: |
+          python scripts/redirect_stubs.py site legacy --base "$NEW_DOCS_URL"
+          aws s3 sync legacy/ "s3://$LEGACY_BUCKET" --delete --cache-control "no-cache"
+          aws cloudfront create-invalidation \
+            --distribution-id "$LEGACY_DISTRIBUTION_ID" --paths "/*"
+          echo "mode=redirect" >> "$GITHUB_ENV"
+
+      - name: Keep docs.ourogen.ai serving the full docs
+        if: steps.config.outputs.legacy == 'true' && steps.verify_site.outputs.native != 'true'
+        working-directory: packages/docs
+        run: |
+          DOCS_SITE_URL="$LEGACY_DOCS_URL" mkdocs build --strict --site-dir legacy
+          aws s3 sync legacy/ "s3://$LEGACY_BUCKET" --delete \
+            --cache-control "public, max-age=86400" \
+            --exclude "*.html" --exclude "sitemap.xml*" --exclude "search/*"
+          aws s3 sync legacy/ "s3://$LEGACY_BUCKET" --delete \
+            --exclude "*" --include "*.html" --include "sitemap.xml*" --include "search/*" \
+            --cache-control "no-cache"
+          aws cloudfront create-invalidation \
+            --distribution-id "$LEGACY_DISTRIBUTION_ID" --paths "/*"
+          echo "mode=mirror" >> "$GITHUB_ENV"
+
+      - name: Verify docs.ourogen.ai
+        if: steps.config.outputs.legacy == 'true'
+        run: |
+          page="getting-started/installation/"
+          if [[ "$mode" == redirect ]]; then
+            want="<link rel=\"canonical\" href=\"${NEW_DOCS_URL}${page}\">"
+          else
+            want='name="generator" content="mkdocs'
+          fi
+          for attempt in 1 2 3 4 5 6; do
+            # -L: once the docs-legacy-redirect function sends real 301s, the
+            # page at the end of the redirect carries the same canonical tag.
+            body=$(curl -fsSL "${LEGACY_DOCS_URL}${page}" || true)
+            if grep -qF "$want" <<<"$body"; then
+              echo "docs.ourogen.ai is serving the $mode copy."; exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::docs.ourogen.ai is not serving the $mode copy of ${page}"
           exit 1

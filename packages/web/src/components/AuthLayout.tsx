@@ -30,7 +30,7 @@ export default function AuthLayout({ title, description, children }: {
         </div>
       </main>
       <footer className="flex flex-wrap justify-center gap-x-6 gap-y-2 px-5 pb-6 text-sm text-gray-600 dark:text-gray-400">
-        <a href="https://docs.ourogen.ai" className="hover:underline">Documentation</a>
+        <a href="https://ourogen.ai/docs/" className="hover:underline">Documentation</a>
         <a href="https://ourogen.ai/products" className="hover:underline">Explore products</a>
       </footer>
     </div>
