@@ -162,6 +162,7 @@ jobs:
         if: steps.config.outputs.legacy == 'true'
         run: |
           page="getting-started/installation/"
+          has() { local body; body=$(curl -fsSL "$1" || true); grep -qF "$2" <<<"$body"; }
           if [[ "$mode" == redirect ]]; then
             want="<link rel=\"canonical\" href=\"${NEW_DOCS_URL}${page}\">"
           else
@@ -170,19 +171,20 @@ jobs:
           for attempt in 1 2 3 4 5 6; do
             # -L: once the docs-legacy-redirect function sends real 301s, the
             # page at the end of the redirect carries the same canonical tag.
-            body=$(curl -fsSL "${LEGACY_DOCS_URL}${page}" || true)
-            if grep -qF "$want" <<<"$body"; then
+            if has "${LEGACY_DOCS_URL}${page}" "$want"; then
               echo "docs.ourogen.ai is serving the $mode copy."; exit 0
+            fi
+            # Without a folder-index function on the legacy distribution,
+            # /a/b/ misses and its error response serves /index.html, which
+            # forwards the same path to ourogen.ai/docs in the browser.
+            if has "${LEGACY_DOCS_URL}${page}index.html" "$want"; then
+              echo "::warning::docs.ourogen.ai serves the $mode copy, but folder URLs fall back to its home page, which forwards them with JavaScript. For real 301s attach the docs-legacy-redirect CloudFront Function to EK3EHTUQSOFMW (see packages/docs/README.md)."
+              exit 0
             fi
             sleep 10
           done
           echo "::group::What docs.ourogen.ai returned"
           curl -sS -i -L "${LEGACY_DOCS_URL}${page}" | head -c 3000 || true
           echo "::endgroup::"
-          if [[ "$mode" == redirect ]]; then
-            echo "::group::What the legacy bucket holds for ${page}index.html"
-            aws s3 cp "s3://$LEGACY_BUCKET/${page}index.html" - | head -c 1500 || true
-            echo "::endgroup::"
-          fi
           echo "::error::docs.ourogen.ai is not serving the $mode copy of ${page}"
           exit 1
