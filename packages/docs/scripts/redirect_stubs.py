@@ -11,8 +11,10 @@ that:
   Google and works without JavaScript), and
 * redirects with JavaScript first, keeping any #anchor and ?query.
 
-The 404 page redirects to the same path on the new host, so links to pages
-this script never saw (or that were renamed) still land somewhere useful.
+The home page and the 404 page redirect to the same path on the new host. A
+distribution whose 403/404 error response serves /index.html (as
+docs.ourogen.ai's does) therefore still sends every old deep link to the
+matching page, and links to pages this script never saw land somewhere useful.
 
 Usage:
     python scripts/redirect_stubs.py SITE_DIR OUT_DIR [--base https://ourogen.ai/docs/]
@@ -63,6 +65,24 @@ NOT_FOUND = """<!doctype html>
 """
 
 
+HOME = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Moved to {base_text}</title>
+<link rel="canonical" href="{base_attr}">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script>location.replace({base_js}.replace(/\\/$/, "") + location.pathname + location.search + location.hash);</script>
+<meta http-equiv="refresh" content="0; url={base_attr}">
+<style>body{{font:16px/1.5 system-ui,sans-serif;margin:4rem auto;max-width:36rem;padding:0 1rem;color:#000;background:#fff}}a{{color:inherit}}@media (prefers-color-scheme:dark){{body{{color:#fff;background:#212121}}}}</style>
+</head>
+<body>
+<p>The Ourogen docs have moved to <a href="{base_attr}">{base_text}</a>.</p>
+</body>
+</html>
+"""
+
+
 def target_for(rel: Path, base: str) -> str:
     """Map a built file (e.g. cli/overview/index.html) to its new URL."""
     path = rel.as_posix()
@@ -95,6 +115,8 @@ def build(site: Path, out: Path, base: str) -> int:
         dest.parent.mkdir(parents=True, exist_ok=True)
         if rel.as_posix() == "404.html":
             dest.write_text(render(NOT_FOUND, base=base), encoding="utf-8")
+        elif rel.as_posix() == "index.html":
+            dest.write_text(render(HOME, base=base), encoding="utf-8")
         else:
             dest.write_text(render(PAGE, target=target_for(rel, base)), encoding="utf-8")
         count += 1

@@ -97,8 +97,12 @@ cheaper (CloudFront answers without reading S3):
    infra/cloudfront/attach-function.sh docs-legacy-redirect EK3EHTUQSOFMW
    ```
 
-   (Its viewer-request slot currently holds `docs-index-rewrite`, so the script asks for
-   `--replace`; that function isn't needed once everything redirects.)
+   Until this is attached, the legacy distribution resolves folder URLs through its error
+   response (which serves `/index.html`; the `docs-index-rewrite` function described in older
+   versions of this README isn't attached), and that home page forwards the same path to
+   `ourogen.ai/docs/` with JavaScript. Visitors land on the right page either way, but search
+   engines treat a 301 as the definitive move. If the script reports another viewer-request
+   function, re-run it with `--replace`.
 2. In Google Search Console, add `ourogen.ai` if it isn't there and submit
    `https://ourogen.ai/sitemap.xml` (it includes `/docs/sitemap.xml`). Keep the
    `docs.ourogen.ai` property for a while to watch its pages drop out as the redirects are
