@@ -176,5 +176,13 @@ jobs:
             fi
             sleep 10
           done
+          echo "::group::What docs.ourogen.ai returned"
+          curl -sS -i -L "${LEGACY_DOCS_URL}${page}" | head -c 3000 || true
+          echo "::endgroup::"
+          if [[ "$mode" == redirect ]]; then
+            echo "::group::What the legacy bucket holds for ${page}index.html"
+            aws s3 cp "s3://$LEGACY_BUCKET/${page}index.html" - | head -c 1500 || true
+            echo "::endgroup::"
+          fi
           echo "::error::docs.ourogen.ai is not serving the $mode copy of ${page}"
           exit 1
